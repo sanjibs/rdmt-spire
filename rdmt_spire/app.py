@@ -43,7 +43,7 @@ def handler(event: Dict, context: Dict) -> Dict[str, int| List[Dict[Any, Any]]]:
             if MessageKeys.FUNCTION_TYPE not in body.keys():
                 message_dict = json.loads(body['Message'])
                 unix_timestamp = float(event['Records'][0]['attributes']['SentTimestamp'])/1000.0
-                notification_datetime = datetime.fromtimestamp(unix_timestamp, timezone.utc)
+                notification_datetime = datetime.fromtimestamp(unix_timestamp, timezone.utc).replace(tzinfo=None)
                 return ingest_single(message_dict, notification_datetime, aws_account_id)
             elif body[MessageKeys.FUNCTION_TYPE] == FunctionTypes.MONITOR:
                 return monitor_function(body)

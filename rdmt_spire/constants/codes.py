@@ -4,6 +4,9 @@ from enum import IntEnum
 # Define all the status codes
 class StatusCodes(IntEnum):
     SUCCESS = 200
+    SKIP = 201 # Used for skipping the file ingest due to duplicate notifications
+    COPY = 202 # Used for unchanged files and the database rows are copied without modification
+
     FAILURE = 500 # TODO: 500 typically means an error on the server side rather than just a failure in the code itself
     BAD_EVENT_FORMAT = 422
     NOT_YET_IMPLEMENTED = 700

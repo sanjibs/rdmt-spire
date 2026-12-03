@@ -1,13 +1,14 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import timedelta
 
 import boto3
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, make_transient
 
 from ..constants.codes import StatusCodes
-from ..constants.dmd import FileTypes, ReprocessingStates
+from ..constants.database import ReprocessState
+from ..constants.dmd import FileTypes
 from ..constants.lambdas import (
     AWS_DBS,
     AWS_PARAMETER_PATH,
@@ -19,14 +20,20 @@ from ..constants.lambdas import (
     L2_SCIENCE_EXPOSURE_CONFIG,
     VALID_FILE_SUFFIXES,
     VALID_L2_SCIENCE_EXPOSURE_TYPES,
+    FunctionTypes,
     MessageKeys,
     MonitorGroupName,
+    ProcessingAction,
 )
-from ..db_tables.gw_tables import L1GuideWindowMetaTable
-from ..db_tables.sci_tables import L2ScienceMetaTable, L4SourceCatalogL2MetaTable
+from ..db_tables.gw_tables import L1GuideWindowMetaTable, L1GuideWindowResultsTable
+from ..db_tables.sci_tables import (
+    L2ScienceMetaTable,
+    L2ScienceResultsTable,
+    L4SourceCatalogL2MetaTable,
+)
 from ..utilities.aws_utils import fetch_parameters_from_path, get_sqs_url
 from ..utilities.db_utils import connect_to_db
-from ..utilities.utils import get_info_from_filename
+from ..utilities.utils import get_info_from_filename, parse_dmd_timestamp
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -73,6 +80,17 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
             human-readable message (success or error detail).
 
     """
+
+    filename = message_dict.get('filename', '-')
+    safe_filename = filename.replace("%", "%%")
+
+    # update logging prefix
+    global logger
+    formatter = logging.Formatter(f"[%(levelname)s] %(asctime)s.%(msecs)03dZ %(aws_request_id).8s {safe_filename}: %(message)s\n", "%Y-%m-%dT%H:%M:%S")
+    
+    for handler in logger.handlers:
+        handler.setFormatter(formatter)
+
     # Ensure the received file has a valid suffix (currently expected for _wcs.asdf files)
     if 'filename' not in message_dict:
         raise ValueError("Ingest: 'filename' key is missing from message_dict.")
@@ -99,12 +117,27 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
 
     # Check for instances of the filename in the metadata table
     logger.info('getting previous instances of file')
-    previous_reprocess_nums_list = get_previous_file_reprocess_numbers(sql_engine, [meta_table])
+    previous_metadata_rows = get_previous_file_metadata_row(sql_engine, [meta_table])
 
     # Determine reprocessing number
     logger.info('Determining reprocessing number.')
-    reprocess_number = determine_reprocessing_number(message_dict, previous_reprocess_nums_list[0])
-    meta_table.reprocess_number = reprocess_number
+    reprocess_number, processing_action = determine_reprocessing_number(message_dict, previous_metadata_rows[0])
+
+    if processing_action == ProcessingAction.SKIP:
+        logger.info('Processing action is SKIP. Exiting ingestion.')
+        return {'statusCode': StatusCodes.SKIP,
+                'body': [{'error_message': f'File processing skipped for file: {message_dict.get("filename")}.'}]}
+    elif processing_action == ProcessingAction.COPY:
+        logger.info('Processing action is COPY. Copying metadata and results rows.')
+        copy_metadata_and_results_rows(sql_engine, [previous_metadata_rows[0]])
+        return {'statusCode': StatusCodes.COPY,
+                'body': [{'error_message': f'File processing copied for file: {message_dict.get("filename")}.'}]}
+    elif processing_action == ProcessingAction.PROCESS:
+        logger.info('Processing action is PROCESS. Continuing ingestion.')
+        # No action needed, continue with ingestion
+        meta_table.reprocess_number = reprocess_number
+    else:
+        raise ValueError(f"Ingest: Unexpected processing action: {processing_action}")
     
     # We need to save the exposure type from the metadata table before we write the table and it gets detached
     exposure_type = getattr(meta_table, 'exposure_type', None)
@@ -115,7 +148,7 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
     logger.info('Successfully wrote new metadata table row.')
     logger.info('Preparing message for monitor queue.')
 
-    message_dict[MessageKeys.FUNCTION_TYPE] = 'monitor'
+    message_dict[MessageKeys.FUNCTION_TYPE] = FunctionTypes.MONITOR
     message_dict[MessageKeys.REPROCESS_NUMBER] = reprocess_number
 
     logger.info('Sending message...')
@@ -213,7 +246,13 @@ def create_table_class_from_message(message_dict):
         meta_table.filename = message_dict[MessageKeys.FILENAME]
         meta_table.archive_bucket = message_dict[MessageKeys.ARCHIVE_BUCKET]
         meta_table.archive_key = message_dict[MessageKeys.ARCHIVE_OBJECT_KEY]
-        meta_table.file_created_datetime = datetime.fromisoformat(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP]).replace(tzinfo=timezone.utc)
+        meta_table.file_created_datetime = parse_dmd_timestamp(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP])
+        meta_table.reprocess_state = message_dict.get(MessageKeys.REPROCESSING_STATE, ReprocessState.PROMPT)
+        if meta_table.reprocess_state == ReprocessState.NONE:
+            meta_table.reprocess_state = ReprocessState.PROMPT
+        meta_table.reprocess_id = message_dict.get(MessageKeys.REPROCESSING_ID)
+        meta_table.file_checksum = message_dict.get(MessageKeys.CHECKSUM)
+
         exposure_config = L2_SCIENCE_EXPOSURE_CONFIG[exposure_type]
         meta_table.exposure_type = exposure_config["exposure_type"]
         for status_column, status_value in exposure_config["status_values"].items():
@@ -238,7 +277,8 @@ def create_table_class_from_message(message_dict):
         meta_table.filename = message_dict[MessageKeys.FILENAME]
         meta_table.archive_bucket = message_dict[MessageKeys.ARCHIVE_BUCKET]
         meta_table.archive_key = message_dict[MessageKeys.ARCHIVE_OBJECT_KEY]
-        meta_table.file_created_datetime = datetime.fromisoformat(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP]).replace(tzinfo=timezone.utc)
+        meta_table.file_created_datetime = parse_dmd_timestamp(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP])
+        meta_table.file_checksum = message_dict.get(MessageKeys.CHECKSUM)
 
         # Save metadata from the filename
         obs_info = get_info_from_filename(message_dict[MessageKeys.FILENAME], FileTypes.L1_GUIDE_WINDOW)
@@ -256,19 +296,21 @@ def create_table_class_from_message(message_dict):
         meta_table.filename_l2 = message_dict[MessageKeys.FILENAME].removesuffix("_cat.parquet")+'_cal.asdf'
         meta_table.archive_bucket = message_dict[MessageKeys.ARCHIVE_BUCKET]
         meta_table.archive_key = message_dict[MessageKeys.ARCHIVE_OBJECT_KEY]
+        meta_table.file_checksum = message_dict.get(MessageKeys.CHECKSUM)
+        meta_table.file_created_datetime = parse_dmd_timestamp(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP])
 
     else:
         raise ValueError(f"Ingest: Metadata table cannot be created. Unsupported file type: {message_dict[MessageKeys.FILE_TYPE]}")
 
     return meta_table
 
-def get_previous_file_reprocess_numbers(engine, meta_tables):
+def get_previous_file_metadata_row(engine, meta_tables):
     """
-    Retrieve historical reprocessing numbers for a collection of metadata table instances.
+    Retrieve most recent metadata table row instance.
 
     This function groups the provided metadata table objects by their SQLAlchemy table class,
     queries the database for all previous rows associated with each file (based on filename),
-    and returns a list of lists containing the historical reprocess number values for each
+    and returns a list containing the most recent metadata table row for each
     corresponding metadata table in the input list.
 
     Parameters
@@ -281,9 +323,9 @@ def get_previous_file_reprocess_numbers(engine, meta_tables):
 
     Returns
     -------
-    list of list of int
+    list of Base
         A list where each element corresponds to one input metadata table. Each element
-        is a list of all reprocess number values retrieved from the database for rows
+        is the most recent metadata table row retrieved from the database for rows
         sharing the same filename as that metadata table.
 
     """
@@ -304,14 +346,18 @@ def get_previous_file_reprocess_numbers(engine, meta_tables):
             result_rows = session.scalars(stmt).all()
             db_rows += result_rows
 
-    # generate a list of reprocessing numbers for each input metadata table
-    reprocess_nums_list = []
+    # isolate last metadata row for each input metadata table using reprocess_number
+    latest_rows_list = []
     for mt in meta_tables:
-        reprocess_nums_list.append([row.reprocess_number for row in db_rows if row.filename == mt.filename])
+        matching_rows = [row for row in db_rows if row.filename == mt.filename]
+        if matching_rows:
+            latest_rows_list.append(max(matching_rows, key=lambda row: row.reprocess_number))
+        else:
+            latest_rows_list.append(None)
 
-    return reprocess_nums_list
+    return latest_rows_list
 
-def determine_reprocessing_number(message_dict, previous_reprocess_nums):
+def determine_reprocessing_number(message_dict, previous_meta_row):
     """
     Determine the next reprocessing number and any consistency error.
 
@@ -326,9 +372,8 @@ def determine_reprocessing_number(message_dict, previous_reprocess_nums):
         A dictionary that must contain the key ``'reprocessingState'`` whose value
         is a member of ``ReprocessingStates`` (e.g., ``ReprocessingStates.PROMPT``,
         ``ReprocessingStates.REPROCESSED``, ``ReprocessingStates.DATA_RELEASE``).
-    previous_reprocess_nums : Sequence[int]
-        A (possibly empty) sequence of previously assigned reprocessing numbers
-        for the file. Typically a list of integers.
+    previous_meta_row : Optional[MetaTableClass]
+        The most recent metadata row for the file, or ``None`` if the file has not been previously monitored. This object should provide access to attributes like ``reprocess_number``, ``checksum``, and ``file_creation_time``.
 
     Returns
     -------
@@ -336,27 +381,89 @@ def determine_reprocessing_number(message_dict, previous_reprocess_nums):
         The computed reprocessing number. Defaults to ``0`` for prompt/initial
         state or when no increment applies. If an inconsistency is detected,
         this will be the best-effort computed value (often ``0``) and
-        the error will be raised as a ``ValueError`` if an inconsistency is detected.
+        the error will be described in ``rep_num_err``.
+    rep_num_action : str
+        ``ProcessingAction.PROCESS`` if no inconsistency is found; otherwise, a string indicating the action to take:
+        - ``ProcessingAction.SKIP``: File should be skipped (e.g., same checksum as last recorded).
+        - ``ProcessingAction.COPY``: File should be copied with a new reprocess number (e.g., same checksum but different creation time).
 
     """
-    reprocess_num = 0
-    if message_dict[MessageKeys.REPROCESSING_STATE] == ReprocessingStates.PROMPT:
-        if len(previous_reprocess_nums) > 0:
-            raise ValueError(f'File is already in metadata table, but notification has reprocessingState={ReprocessingStates.PROMPT}.')
-    elif message_dict[MessageKeys.REPROCESSING_STATE] == ReprocessingStates.REPROCESSED:
-        if len(previous_reprocess_nums) > 0:
-            reprocess_num = 1 + max(previous_reprocess_nums)
+    rep_num_action = ProcessingAction.PROCESS
+    reprocess_num = None
+    # If file previously monitored
+    if previous_meta_row:
+        # If the checksum matches the last recorded checksum
+        if message_dict[MessageKeys.CHECKSUM] == previous_meta_row.file_checksum:
+            # If the file has a similar file creation time as the last recorded file
+            new_file_created_datetime = parse_dmd_timestamp(message_dict[MessageKeys.FILE_CREATION_TIMESTAMP])
+            if abs(new_file_created_datetime - previous_meta_row.file_created_datetime) < timedelta(seconds=1):
+                logger.warning('File is already in metadata table with the same checksum and similar creation time. Skipping.')
+                rep_num_action = ProcessingAction.SKIP
+            # If the file creation time differs significantly but checksums match
+            else:
+                logger.warning('File has the same checksum as the last recorded file but a different creation time. Copying row with new reprocess number.')
+                rep_num_action = ProcessingAction.COPY
+                reprocess_num = previous_meta_row.reprocess_number + 1
+        # If the checksum does not match the last recorded checksum, proceed with normal processing.
         else:
-            raise ValueError(f'File not in metadata table, but notification has reprocessingState={ReprocessingStates.REPROCESSED}.')
-    elif message_dict[MessageKeys.REPROCESSING_STATE] == ReprocessingStates.DATA_RELEASE:
-        if len(previous_reprocess_nums) > 0:
-            reprocess_num = 1 + max(previous_reprocess_nums)
-        else:
-            raise ValueError(f'File not in metadata table, but notification has reprocessingState={ReprocessingStates.DATA_RELEASE}.')
+            logger.info('File has a different checksum than the last recorded file. Proceeding with normal processing.')
+            rep_num_action = ProcessingAction.PROCESS
+            reprocess_num = previous_meta_row.reprocess_number + 1
+    # if the file was not previously monitored, proceed with normal processing.
     else:
-        raise ValueError(f"Unexpected reprocessing state: {message_dict[MessageKeys.REPROCESSING_STATE]}")
+        logger.info('File has not been previously monitored. Proceeding with normal processing.')
+        rep_num_action = ProcessingAction.PROCESS
+        reprocess_num = 0
 
-    return reprocess_num
+    return reprocess_num, rep_num_action
+
+def copy_metadata_and_results_rows(engine, meta_rows_to_copy):
+    """
+    Copy existing metadata and results rows to create new entries with updated reprocess numbers.
+
+    Parameters
+    ----------
+    engine : sqlalchemy.engine.Engine or sqlalchemy.engine.base.Engine
+        A SQLAlchemy Engine bound to the target database.
+    meta_rows_to_copy : Iterable[sqlalchemy.orm.DeclarativeBase] or Iterable[Any]
+        An iterable of SQLAlchemy ORM-mapped instances to be copied. Each element should be a transient or
+        pending instance appropriate for insertion.
+
+    Returns
+    -------
+    None
+        This function has no return value. On success, the rows are copied in the database.
+
+    """
+    with Session(engine) as session:
+        for rc in meta_rows_to_copy:
+            if isinstance(rc, L2ScienceMetaTable):
+                results_row_class = L2ScienceResultsTable
+            elif isinstance(rc, L1GuideWindowMetaTable):
+                results_row_class = L1GuideWindowResultsTable
+            elif isinstance(rc, L4SourceCatalogL2MetaTable):
+                results_row_class = None
+            else:
+                raise ValueError(f'Unsupported metadata row type: {type(rc)}')
+
+            new_reprocess_number = rc.reprocess_number + 1
+            if results_row_class is not None:
+                # find the results table row that corresponds to this metadata row and copy it as well
+                results_row = session.query(results_row_class).filter_by(filename=rc.filename, reprocess_number=rc.reprocess_number).first()
+
+                # if a corresponding results row exists, copy it and update the reprocess number to match metadata row
+                if results_row:
+                    make_transient(results_row)
+                    results_row.reprocess_number = new_reprocess_number
+                    session.add(results_row)
+                else:
+                    raise ValueError(f'No corresponding results row found for metadata row with filename: {rc.filename} and reprocess_number: {rc.reprocess_number}')
+
+            make_transient(rc)
+            rc.reprocess_number = new_reprocess_number
+            session.add(rc)
+        session.commit()
+        logger.info(f'Copied metadata and results rows for filename: {rc.filename} and reprocess_number: {new_reprocess_number}')
 
 def write_new_metadata_table_rows(engine, rows_to_add):
     """
@@ -395,28 +502,28 @@ def ingest_batch(message_dicts, notification_datetimes):
 
     """
     raise NotImplementedError("ingest_batch() is not yet implemented.")
-    # Unpack the message attributes into a table class
-    meta_tables = [create_table_class_from_message(md) for md in message_dicts]
-    for i, mt in enumerate(meta_tables):
-        mt.dmd_notify_datetime = notification_datetimes[i]
+    # # Unpack the message attributes into a table class
+    # meta_tables = [create_table_class_from_message(md) for md in message_dicts]
+    # for i, mt in enumerate(meta_tables):
+    #     mt.dmd_notify_datetime = notification_datetimes[i]
 
-    logger.info(f'dmd notify times: {[mt.dmd_notify_datetime for mt in meta_tables]}')
+    # logger.info(f'dmd notify times: {[mt.dmd_notify_datetime for mt in meta_tables]}')
 
-    # Connecting to the database
-    # collect relevant parameters from AWS Parameter Store
-    params = fetch_parameters_from_path(AWS_PARAMETER_PATH, expected_parameters=AWS_DBS)
+    # # Connecting to the database
+    # # collect relevant parameters from AWS Parameter Store
+    # params = fetch_parameters_from_path(AWS_PARAMETER_PATH, expected_parameters=AWS_DBS)
 
-    # Connecting to the database
-    logger.info('connecting to the database')
-    sql_engine = connect_to_db(database_name=params[DB_NAME], secret_name=params[DB_SECRET_NAME])
+    # # Connecting to the database
+    # logger.info('connecting to the database')
+    # sql_engine = connect_to_db(database_name=params[DB_NAME], secret_name=params[DB_SECRET_NAME])
 
-    # Check for instances of the filenames in the metadata tables
-    logger.info('Retrieving previous instances of the files')
-    previous_reprocess_num_list = get_previous_file_reprocess_numbers(sql_engine, meta_tables)
+    # # Check for instances of the filenames in the metadata tables
+    # logger.info('Retrieving previous instances of the files')
+    # previous_reprocess_num_list = get_previous_file_reprocess_numbers(sql_engine, meta_tables)
 
-    logger.info(f'reprocess_nums_list: {previous_reprocess_num_list}')
-    #logger.info('Determining reprocessing number')
-    #for message_dict, meta_table, previous_reprocess_nums in zip(message_dicts, meta_tables,#previous_reprocess_num_list):
+    # logger.info(f'reprocess_nums_list: {previous_reprocess_num_list}')
+    # logger.info('Determining reprocessing number')
+    # for message_dict, meta_table, previous_reprocess_nums in zip(message_dicts, meta_tables,previous_reprocess_num_list):
     #    reprocess_num, rep_num_err = determine_reprocessing_num(message_dict, previous_reprocess_nums)
     #    if rep_num_err is None:
     #        meta_table.reprocess_number = reprocess_num
@@ -425,5 +532,5 @@ def ingest_batch(message_dicts, notification_datetimes):
     #        return {'statusCode': StatusCodes.REPROCESS_NUM_DETERMINATION_FAIL,
     #            'body': [{'error_message': rep_num_err}]}
 
-    return {'statusCode': StatusCodes.NOT_YET_IMPLEMENTED,
-            'body': [{'error_message':'ingest_batch() is not yet implemented.'}]}
+    # return {'statusCode': StatusCodes.NOT_YET_IMPLEMENTED,
+    #         'body': [{'error_message':'ingest_batch() is not yet implemented.'}]}

@@ -122,7 +122,9 @@ class MessageKeys(StrEnum):
     FILE_CREATION_TIMESTAMP = "fileCreationTimestamp"
     FILENAME = "filename"
     REPROCESSING_STATE = "reprocessingState"
+    REPROCESSING_ID = "reprocessingId"
     EXPOSURE_TYPE = "exposureType"
+    CHECKSUM = "checksum"
 
     # The following keys are only used within Spire itself
     FUNCTION_TYPE = "function_type"
@@ -150,3 +152,8 @@ ESSENTIAL_MONITOR_FROM_EXPOSURE_TYPE = {
     WSM_EXPOSURE: MonitorGroupName.ESSENTIAL_WSM,
     FLAT_EXPOSURE: MonitorGroupName.ESSENTIAL_FLAT,
 }
+
+class ProcessingAction(StrEnum):
+    SKIP = "skip"
+    PROCESS = "process"
+    COPY = "copy"

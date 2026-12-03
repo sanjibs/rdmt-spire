@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional
 
 import numpy as np
-from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Float, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..constants import photoastro_constants, source_catalog_constants
@@ -11,12 +11,16 @@ from ..constants.database import (
     DATA_RELEASE_ID_LENGTH,
     DETECTOR_LENGTH,
     EXPOSURE_TYPE_LENGTH,
+    FILE_CHECKSUM_LENGTH,
     FILENAME_LENGTH,
     OBSERVATION_ID_LENGTH,
     OPTICAL_ELEMENT_LENGTH,
+    REPROCESS_STATE_LENGTH,
     SOFTWARE_VERSION_LENGTH,
+    TARGET_APERTURE_LENGTH,
     VISIT_ID_LENGTH,
     MonitorStatus,
+    ReprocessState,
 )
 from ..constants.dmd import FileTypes
 from ..utilities.property import Property
@@ -34,10 +38,12 @@ class L4SourceCatalogL2MetaTable(Base):
     filename:               Mapped[str] = mapped_column(String(FILENAME_LENGTH), primary_key=True) # body['filename']
     filename_l2:            Mapped[str] = mapped_column(String(FILENAME_LENGTH)) # with suffix changed to '_cal.asdf'
     reprocess_number:       Mapped[int] = mapped_column(Integer(), primary_key=True) # determined from body['reprocessingState]
-    # 0 for prompt (reprocessingState = None), 
-    # +1 for each reprocessing (reprocessingState = 'reprocessed' or 'data_release')
+    # an integer for tracking how often files have been monitored starting at 0 for the first monitoring and increasing by 1 for each subsequent monitoring
     archive_bucket:         Mapped[str] = mapped_column(String(ARCHIVE_LENGTH)) # from body['archiveBucket']
     archive_key:            Mapped[str] = mapped_column(String(ARCHIVE_LENGTH)) # from body['archiveObjectKey']
+    file_checksum:          Mapped[Optional[str]] = mapped_column(String(FILE_CHECKSUM_LENGTH)) # from body['checksum']
+    file_created_datetime:  Mapped[Optional[datetime]] = mapped_column(DateTime()) # from body['fileCreationTimestamp']
+    dmd_notify_datetime:    Mapped[Optional[datetime]] = mapped_column(DateTime()) # from outer message structure
 
 
 class L2ScienceMetaTable(Base):
@@ -47,8 +53,7 @@ class L2ScienceMetaTable(Base):
     # Information from the DMD SNS notification
     filename:               Mapped[str] = mapped_column(String(FILENAME_LENGTH), primary_key=True) # body['filename']
     reprocess_number:       Mapped[int] = mapped_column(Integer(), primary_key=True) # determined from body['reprocessingState]
-    # 0 for prompt (reprocessingState = None), 
-    # +1 for each reprocessing (reprocessingState = 'reprocessed' or 'data_release')
+    # an integer for tracking how often files have been monitored starting at 0 for the first monitoring and increasing by 1 for each subsequent monitoring
     program_number:         Mapped[int] = mapped_column(Integer()) # from filename
     execution_number:       Mapped[int] = mapped_column(Integer()) # from filename
     pass_number:            Mapped[int] = mapped_column(Integer()) # from filename
@@ -64,11 +69,20 @@ class L2ScienceMetaTable(Base):
     archive_key:            Mapped[str] = mapped_column(String(ARCHIVE_LENGTH)) # from body['archiveObjectKey']
     file_created_datetime:  Mapped[datetime] = mapped_column(DateTime()) # from body['fileCreationTimestamp']
     dmd_notify_datetime:    Mapped[datetime] = mapped_column(DateTime()) # from outer message structure
+    reprocess_state:        Mapped[Optional[str]] = mapped_column(String(REPROCESS_STATE_LENGTH), default=ReprocessState.PROMPT) # from body['reprocessingState']
+    reprocess_id:           Mapped[Optional[str]] = mapped_column(String(DATA_RELEASE_ID_LENGTH)) # from body['reprocessId']
     data_release_id:        Mapped[Optional[str]] = mapped_column(String(DATA_RELEASE_ID_LENGTH))
+    file_checksum:          Mapped[Optional[str]] = mapped_column(String(FILE_CHECKSUM_LENGTH)) # from body['checksum']
 
     # Information that requires opening the file to extract
     observation_id:         Mapped[Optional[str]] = mapped_column(String(OBSERVATION_ID_LENGTH)) # from meta.observation.observation_id
     exp_start_datetime:     Mapped[Optional[datetime]] = mapped_column(DateTime(), index=True) # from meta.exposure.start_time
+    target_ra:              Mapped[Optional[float]] = mapped_column(Float(), index=True) # from meta.pointing.target_ra
+    target_dec:             Mapped[Optional[float]] = mapped_column(Float(), index=True) # from meta.pointing.target_dec
+    target_pa:              Mapped[Optional[float]] = mapped_column(Float(), index=True) # from meta.pointing.pa_aperture
+    target_aperture:         Mapped[Optional[str]] = mapped_column(String(TARGET_APERTURE_LENGTH)) # from meta.pointing.target_aperture
+    detector_ra:             Mapped[Optional[float]] = mapped_column(Float(), index=True) # from meta.wcsinfo.ra_ref
+    detector_dec:            Mapped[Optional[float]] = mapped_column(Float(), index=True) # from meta.wcsinfo.dec_ref
     romancal_version:       Mapped[Optional[str]] = mapped_column(String(SOFTWARE_VERSION_LENGTH)) # from meta.calibration_software_version
     crds_context:           Mapped[Optional[str]] = mapped_column(String(SOFTWARE_VERSION_LENGTH)) # from meta.ref_file.crds.context
     sdf_version:            Mapped[Optional[str]] = mapped_column(String(SOFTWARE_VERSION_LENGTH)) # from meta.sdf_software_version

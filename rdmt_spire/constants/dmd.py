@@ -7,11 +7,6 @@ class FileTypes(StrEnum):
     L1_GUIDE_WINDOW_FACE = "guide_window_level_1_face"
     L4_SOURCE_CATALOG_L2 = "science_wfi_level_4_source_catalog_l2_product"
 
-class ReprocessingStates(StrEnum):
-    PROMPT = "none"
-    REPROCESSED = "reprocessed"
-    DATA_RELEASE = "data_release"
-
 class ExposureTypes(StrEnum):
     WFI_IMAGE = "WFI_IMAGE"
     WFI_SPECTRAL = "WFI_SPECTRAL"
