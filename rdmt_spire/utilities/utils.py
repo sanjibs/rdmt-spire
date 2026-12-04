@@ -94,7 +94,7 @@ def get_info_from_filename(filename, file_type):
         if re.match(filename_pattern, filename.lower()):
             split_str = filename.split('_')
             det_str = [x.upper() for x in split_str if x[0].upper() == 'W'][0]
-            opt_elem_str = [x.upper() for x in split_str if x[0].upper() in ['F', 'P', 'G']][0]
+            opt_elem_str = [x.upper() for x in split_str if x[0].upper() in ['F', 'P', 'G', 'D']][0]
             obs_nums = {
                 'program_num': int(filename[1:6]), #PPPPP
                 'execution_num': int(filename[6:8]), #CC
@@ -108,13 +108,13 @@ def get_info_from_filename(filename, file_type):
                 'optical_element': opt_elem_str, # FXXX, GRISM, PRISM
             }
         else:
-            raise ValueError(f"Filename does not match expected structure. Received: {filename}.")
+            raise ValueError(f"L2_SCIENCE filename does not match expected structure. Received: {filename}.")
     elif file_type == FileTypes.L1_GUIDE_WINDOW:
         filename_pattern = r'r\d{19}_\d{1}_wfi\d{2}_(f\d{3}|(g|p)rism|dark|none)_gw.asdf'
         if re.match(filename_pattern, filename.lower()):
             split_str = filename.split('_')
             det_str = [x.upper() for x in split_str if x[0].upper() == 'W'][0]
-            opt_elem_str = [x.upper() for x in split_str if x[0].upper() in ['F', 'P', 'G', 'N']][0]
+            opt_elem_str = [x.upper() for x in split_str if x[0].upper() in ['F', 'P', 'G', 'D', 'N']][0]
             obs_nums = {
                 'program_num': int(filename[1:6]), #PPPPP
                 'execution_num': int(filename[6:8]), #CC
@@ -128,9 +128,9 @@ def get_info_from_filename(filename, file_type):
                 'optical_element': opt_elem_str, # FXXX, GRISM, PRISM, DARK, NONE
             }
         else:
-            raise ValueError(f"Filename does not match expected structure. Received: {filename}.")
+            raise ValueError(f"L1_GUIDE_WINDOW filename does not match expected structure. Received: {filename}.")
     else:
-        raise NotImplementedError(f"File tyle {file_type} is not yet implemented in get_info_from_filename")
+        raise NotImplementedError(f"File type {file_type} is not yet implemented in get_info_from_filename")
     
     return obs_nums
 

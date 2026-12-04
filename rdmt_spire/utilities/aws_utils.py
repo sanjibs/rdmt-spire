@@ -266,6 +266,39 @@ def remove_from_s3(s3_bucket, object_name, s3_client=None):
         print(f"Error removing file from S3: {e}")
         raise
 
+_sqs_client = None
+_queue_url_cache = {}
+
+
+def get_sqs_client():
+    """Create the SQS client on first use and reuse it across warm invocations.
+
+    Returns
+    -------
+    boto3.client
+        A module-level SQS client, created on first use and reused on
+        subsequent calls (including warm Lambda invocations).
+    """
+    global _sqs_client
+    if _sqs_client is None:
+        started = time.monotonic()
+        _sqs_client = boto3.client(
+            "sqs",
+            region_name="us-east-1",
+            config=Config(
+                defaults_mode="standard",
+                connect_timeout=30,
+                read_timeout=30,
+                retries={"mode": "standard", "total_max_attempts": 5},
+            ),
+        )
+        expected_initialization_time = 1  # seconds, adjust as needed for your environment
+        initialization_time = time.monotonic() - started
+        if initialization_time > expected_initialization_time:
+            logger.warning(f"SQS client initialization took longer than expected: {initialization_time:.3f} seconds > {expected_initialization_time:.3f} seconds")
+    return _sqs_client
+
+
 def get_sqs_url(queue_name, account_id=None, sqs_client=None):
     """
     Resolve and return the AWS SQS queue URL for a given queue name.
@@ -316,6 +349,47 @@ def get_sqs_url(queue_name, account_id=None, sqs_client=None):
         sqs_client.close()
 
     return response['QueueUrl']
+
+
+def get_cached_sqs_url(queue_name, account_id=None, sqs_client=None):
+    """Resolve an SQS queue URL, reusing cached results across warm invocations.
+
+    Wraps ``get_sqs_url`` with a module-level cache keyed by
+    ``(queue_name, account_id)`` so the GetQueueUrl request is only made once
+    per warm execution environment.
+
+    Parameters
+    ----------
+    queue_name : str
+        The name of the SQS queue (without URL).
+    account_id : str, optional
+        The AWS account ID that owns the queue. If not provided, STS is used
+        to determine the current caller's account on a cache miss.
+    sqs_client : boto3.client, optional
+        An existing `boto3` SQS client used on a cache miss. If omitted, the
+        module-level client from ``get_sqs_client`` is used.
+
+    Returns
+    -------
+    str
+        The full SQS queue URL corresponding to `queue_name`.
+    """
+    cache_key = (queue_name, account_id)
+    if cache_key not in _queue_url_cache:
+        if sqs_client is None:
+            sqs_client = get_sqs_client()
+        started = time.monotonic()
+        _queue_url_cache[cache_key] = get_sqs_url(
+            queue_name,
+            account_id=account_id,
+            sqs_client=sqs_client,
+        )
+        expected_request_time = 1  # seconds, adjust as needed for your environment
+        request_time = time.monotonic() - started
+        if request_time > expected_request_time:
+            logger.warning(f"SQS GetQueueUrl took longer than expected: {request_time:.3f} seconds > {expected_request_time:.3f} seconds")
+    return _queue_url_cache[cache_key]
+
 
 def load_file_object(bucket_name: str, key_name: str, mode: str = "rb", config=None):
     """Load a file from a local filesystem or from an S3 bucket on AWS.

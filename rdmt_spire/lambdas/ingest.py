@@ -1,8 +1,8 @@
 import json
 import logging
+import time
 from datetime import timedelta
 
-import boto3
 from sqlalchemy import select
 from sqlalchemy.orm import Session, make_transient
 
@@ -31,7 +31,11 @@ from ..db_tables.sci_tables import (
     L2ScienceResultsTable,
     L4SourceCatalogL2MetaTable,
 )
-from ..utilities.aws_utils import fetch_parameters_from_path, get_sqs_url
+from ..utilities.aws_utils import (
+    fetch_parameters_from_path,
+    get_cached_sqs_url,
+    get_sqs_client,
+)
 from ..utilities.db_utils import connect_to_db
 from ..utilities.utils import get_info_from_filename, parse_dmd_timestamp
 
@@ -81,15 +85,15 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
 
     """
 
-    filename = message_dict.get('filename', '-')
-    safe_filename = filename.replace("%", "%%")
+    #filename = message_dict.get('filename', '-')
+    #safe_filename = filename.replace("%", "%%")
 
     # update logging prefix
-    global logger
-    formatter = logging.Formatter(f"[%(levelname)s] %(asctime)s.%(msecs)03dZ %(aws_request_id).8s {safe_filename}: %(message)s\n", "%Y-%m-%dT%H:%M:%S")
+    #global logger
+    #formatter = logging.Formatter(f"[%(levelname)s] %(asctime)s.%(msecs)03dZ %(aws_request_id).8s {safe_filename}: %(message)s\n", "%Y-%m-%dT%H:%M:%S")
     
-    for handler in logger.handlers:
-        handler.setFormatter(formatter)
+    #for handler in logger.handlers:
+   #     handler.setFormatter(formatter)
 
     # Ensure the received file has a valid suffix (currently expected for _wcs.asdf files)
     if 'filename' not in message_dict:
@@ -152,10 +156,10 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
     message_dict[MessageKeys.REPROCESS_NUMBER] = reprocess_number
 
     logger.info('Sending message...')
-    sqs_client = boto3.client("sqs", region_name='us-east-1')
+    sqs_client = get_sqs_client()
 
     if message_dict[MessageKeys.FILE_TYPE] == FileTypes.L2_SCIENCE:
-        message_sqs_url = get_sqs_url(
+        message_sqs_url = get_cached_sqs_url(
             params[ESSENTIAL_L2_MONITOR_QUEUE],
             account_id=aws_account_id,
             sqs_client=sqs_client
@@ -170,7 +174,7 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
         message_dict[MessageKeys.MONITOR_NAME] = essential_monitor_name
 
     elif message_dict[MessageKeys.FILE_TYPE] == FileTypes.L1_GUIDE_WINDOW:
-        message_sqs_url = get_sqs_url(
+        message_sqs_url = get_cached_sqs_url(
             params[GUIDE_WINDOW_MONITOR_QUEUE],
             account_id=aws_account_id,
             sqs_client=sqs_client
@@ -186,10 +190,23 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
         raise ValueError(f"Ingest: Unexpected file type: {message_dict[MessageKeys.FILE_TYPE]}. No monitor message will be sent.")
 
     if message_sqs_url is not None:
-        response = sqs_client.send_message(
-            QueueUrl=message_sqs_url,
-            MessageBody=json.dumps(message_dict)
-        )
+        started = time.monotonic()
+        try:
+            response = sqs_client.send_message(
+                QueueUrl=message_sqs_url,
+                MessageBody=json.dumps(message_dict)
+            )
+        except Exception as e:
+            logger.error(
+                "SQS send_message failed after %.3f seconds (%s)",
+                time.monotonic() - started,
+                type(e).__name__,
+            )
+            raise # raise the original exception
+        expected_request_time = 1  # seconds, adjust as needed for your environment
+        request_time = time.monotonic() - started
+        if request_time > expected_request_time:
+            logger.warning(f"SQS send_message took longer than expected: {request_time:.3f} seconds > {expected_request_time:.3f} seconds; retries={response.get('ResponseMetadata', {}).get('RetryAttempts', 'unknown')}")
         logger.info(f'Sent message. Response: {response}')
 
     logger.info(f'Successfully ingested {message_dict[MessageKeys.FILENAME]} (reprocess number = {reprocess_number}).')
