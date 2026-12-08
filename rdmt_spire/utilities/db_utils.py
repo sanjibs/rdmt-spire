@@ -25,7 +25,7 @@ class SecretsManagerClient(Boto3ClientWrapper):
     def __init__(self):
         super().__init__('secretsmanager')
 
-    def get_secret(self, secret_name):
+    def get_secrets(self, secret_name):
         """
         Retrieve AWS Secrets Manager credentials as a dictionary.
 
@@ -112,7 +112,7 @@ def get_connection_url(secret_name, db_name=None):
         database name appended.
 
     """
-    secret = SECRETS_MANAGER_CLIENT.get_secret(secret_name)
+    secret = SECRETS_MANAGER_CLIENT.get_secrets(secret_name)
     user_name = secret['username']
     password = secret['password']
     rds_proxy_host = secret['host']
