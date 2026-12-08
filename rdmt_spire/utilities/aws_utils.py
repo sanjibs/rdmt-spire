@@ -11,10 +11,85 @@ from astropy.table import QTable
 from botocore.config import Config
 from botocore.exceptions import (
     ClientError,
+    ConnectionClosedError,
 )
 from dotenv import dotenv_values
 
 from ..constants.lambdas import AWS_PARAMETER_PATH
+
+
+class Boto3ClientWrapper:
+    def __init__(self,client_name):
+        self.client_name = client_name
+        self.expected_request_time = 1
+        self.expected_initialization_time = 1
+        # TODO: Configure the timeouts and retries based on real world experience
+        self.botoconfig=Config(
+                defaults_mode="standard",
+                connect_timeout=5,
+                read_timeout=5,
+                retries={"mode": "standard", "total_max_attempts": 5},
+                tcp_keepalive=True,
+            )
+
+
+        self.client = None
+        self.reset_client()
+
+
+    def reset_client(self):
+        if self.client is not None:
+            self.client.close()
+
+        self.start_time = time.monotonic()
+        self.client = boto3.client(
+            self.client_name,
+            region_name="us-east-1",
+            config=self.botoconfig,
+        )
+        # TODO: Keep track of long client initialization, if this doesn't happen often, we could remove this check
+        expected_initialization_time = 1
+        client_initialization_time = time.monotonic() - self.start_time
+        if client_initialization_time > self.expected_initialization_time:
+            logger.warning(
+                f"{self.client_name} client initialization took longer than expected: {client_initialization_time:.3f} seconds > {expected_initialization_time:.3f} seconds"
+            )
+
+
+class SSMClient(Boto3ClientWrapper):
+    def __init__(self):
+        super().__init__('ssm')
+
+    def get_parameters(self,**kwargs):
+        started = time.monotonic()
+        try:
+            response=self.client.get_parameters(**kwargs)
+        except ConnectionClosedError:
+            logger.warning('Connection closed error encountered, resetting SSM client and retrying.')
+            self.reset_client()
+            try:
+                response=self.client.get_parameters(**kwargs)
+            except Exception as e:
+                logger.error(
+                    "SSM request failed after reset after %.3f seconds (%s)",
+                    time.monotonic() - started,
+                    type(e).__name__,
+                )
+                raise # raise the original exception
+        except Exception as e:
+            logger.error(
+                "SSM request failed after %.3f seconds (%s)",
+                time.monotonic() - started,
+                type(e).__name__,
+            )
+            raise # raise the original exception
+
+        response_metadata = response.get("ResponseMetadata") or {}
+        request_time = time.monotonic() - started
+        if request_time > self.expected_request_time:
+            logger.warning(f"SSM request took longer than expected: {request_time:.3f} seconds > {self.expected_request_time:.3f} seconds; retries={response_metadata.get('RetryAttempts', 'unknown')}")
+            
+        return response
 
 
 def get_monitor_config():
@@ -53,29 +128,8 @@ def get_monitor_config():
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-_ssm_client = None
-
-
-def _get_ssm_client():
-    """Create the SSM client on first use and reuse it across warm invocations."""
-    global _ssm_client
-    if _ssm_client is None:
-        started = time.monotonic()
-        _ssm_client = boto3.client(
-            "ssm",
-            region_name="us-east-1",
-            config=Config(
-                defaults_mode="standard",
-                connect_timeout=30,
-                read_timeout=30,
-                retries={"mode": "standard", "total_max_attempts": 5},
-            ),
-        )
-        expected_initialization_time = 1  # seconds, adjust as needed for your environment
-        initialization_time = time.monotonic() - started
-        if initialization_time > expected_initialization_time:
-            logger.warning(f"SSM client initialization took longer than expected: {initialization_time:.3f} seconds > {expected_initialization_time:.3f} seconds")
-    return _ssm_client
+    
+SSM_CLIENT = SSMClient()
 
 
 def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_client=None) -> Dict[str, str]:
@@ -104,34 +158,19 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_cl
         return params_dict
 
     if ssm_client is None:
-        ssm_client = _get_ssm_client()
+        ssm_client = SSM_CLIENT
 
     # Map full names back to the caller's names, independent of response order.
     parameter_names = {
         f"{path.rstrip('/')}/{name}": name for name in expected_parameters
     }
     names = list(parameter_names)
-    expected_request_time = 1  # seconds, adjust as needed for your environment
     # get_parameters can only return 10 names at a time
     for start in range(0, len(names), 10):
-        started = time.monotonic()
-        try:
-            response = ssm_client.get_parameters(
-                Names=names[start:start + 10],
-                WithDecryption=True,
-            )
-        except Exception as e:
-            logger.error(
-                "SSM request failed after %.3f seconds (%s)",
-                time.monotonic() - started,
-                type(e).__name__,
-            )
-            raise # raise the original exception
-        
-        response_metadata = response.get("ResponseMetadata") or {}
-        request_time = time.monotonic() - started
-        if request_time > expected_request_time:
-            logger.warning(f"SSM request took longer than expected: {request_time:.3f} seconds > {expected_request_time:.3f} seconds; retries={response_metadata.get('RetryAttempts', 'unknown')}")
+        response = ssm_client.get_parameters(
+            Names=names[start:start + 10],
+            WithDecryption=True,
+        )
 
         for parameter in response['Parameters']:
             params_dict[parameter_names[parameter['Name']]] = parameter['Value']
