@@ -48,11 +48,10 @@ class Boto3ClientWrapper:
             config=self.botoconfig,
         )
         # TODO: Keep track of long client initialization, if this doesn't happen often, we could remove this check
-        expected_initialization_time = 1
         client_initialization_time = time.monotonic() - self.start_time
         if client_initialization_time > self.expected_initialization_time:
             logger.warning(
-                f"{self.client_name} client initialization took longer than expected: {client_initialization_time:.3f} seconds > {expected_initialization_time:.3f} seconds"
+                f"{self.client_name} client initialization took longer than expected: {client_initialization_time:.3f} seconds > {self.expected_initialization_time:.3f} seconds"
             )
 
 
@@ -132,11 +131,12 @@ logger.setLevel(logging.INFO)
 SSM_CLIENT = SSMClient()
 
 
-def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_client=None) -> Dict[str, str]:
+def fetch_parameters_from_path(path: str, expected_parameters: List[str]) -> Dict[str, str]:
     """Fetch parameters from AWS Parameter Store at a given path.
 
     Retrieves only the specified parameters using GetParameters in batches of
-    at most ten names and returns them as a dictionary. Results are not cached.
+    at most ten names using the module-level SSM client and returns them as a
+    dictionary. Results are not cached.
 
     Parameters
     ----------
@@ -144,9 +144,6 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_cl
         The parameter path in AWS Parameter Store (e.g., '/app/config/prod').
     expected_parameters : list of str
         List of expected parameter names to fetch from the path.
-    ssm_client : boto3.client, optional
-        An existing boto3 SSM client instance. Defaults to None, in which case
-        a module-level client is created on first use and reused.
 
     Returns
     -------
@@ -157,9 +154,6 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_cl
     if not expected_parameters:
         return params_dict
 
-    if ssm_client is None:
-        ssm_client = SSM_CLIENT
-
     # Map full names back to the caller's names, independent of response order.
     parameter_names = {
         f"{path.rstrip('/')}/{name}": name for name in expected_parameters
@@ -167,7 +161,7 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str], ssm_cl
     names = list(parameter_names)
     # get_parameters can only return 10 names at a time
     for start in range(0, len(names), 10):
-        response = ssm_client.get_parameters(
+        response = SSM_CLIENT.get_parameters(
             Names=names[start:start + 10],
             WithDecryption=True,
         )
