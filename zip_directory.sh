@@ -17,8 +17,15 @@ cd ..
 rm rdmt-spire-4-aws.zip
 rm rdmt-spire-4-aws-alembic.zip
 
-# Create the zip archive
-zip -r -q rdmt-spire-4-aws.zip rdmt-spire -x "rdmt-spire/.git/*" "rdmt-spire/.github/*" "rdmt-spire/.pytest_cache/*" "rdmt-spire/.ruff_cache/*" "rdmt-spire/build/*" "rdmt-spire/pyarrow_testing/*" "rdmt-spire/rdmt_spire.egg-info/*" "rdmt-spire/sql_layer/*"
+# Build an exclude list from everything git ignores (.gitignore, nested
+# .gitignore files, and global excludes), prefixed for the zip paths.
+(cd rdmt-spire && git ls-files --others --ignored --exclude-standard --directory) \
+    | sed -e 's|^|rdmt-spire/|' -e 's|/$|/*|' > zip-excludes.txt
+
+# Create the zip archive, excluding git metadata and all git-ignored paths
+zip -r -q rdmt-spire-4-aws.zip rdmt-spire -x "rdmt-spire/.git/*" "rdmt-spire/.github/*" -x@zip-excludes.txt
+
+rm zip-excludes.txt
 
 unzip -q rdmt-spire-4-aws.zip -d rdmt-spire-4-aws
 
