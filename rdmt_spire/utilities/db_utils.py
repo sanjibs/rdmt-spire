@@ -372,6 +372,7 @@ def run_alembic_upgrade(
                 )
             except Exception as e:
                 logger.error(f"Error running Alembic upgrade: {e}")
+                raise 
 
             if rev is None:
                 return db_update_needed, None
