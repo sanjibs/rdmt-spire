@@ -19,6 +19,8 @@ rm rdmt-spire-4-aws-alembic.zip
 
 # Build an exclude list from everything git ignores (.gitignore, nested
 # .gitignore files, and global excludes), prefixed for the zip paths.
+# sed prefixes each path with rdmt-spire/ (since zipping happens from the parent dir) 
+# and turns directory entries like misc/ into zip glob patterns misc/*.
 (cd rdmt-spire && git ls-files --others --ignored --exclude-standard --directory) \
     | sed -e 's|^|rdmt-spire/|' -e 's|/$|/*|' > zip-excludes.txt
 
