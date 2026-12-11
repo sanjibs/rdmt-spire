@@ -50,6 +50,17 @@ AWS_DBS = [
     DB_SECRET_NAME,
 ]
 
+# Define valid exposure types to monitor
+VALID_EXPOSURE_TYPES = [
+    ExposureTypes.WFI_IMAGE,
+    ExposureTypes.WFI_SPECTRAL,
+    ExposureTypes.WFI_GRISM,
+    ExposureTypes.WFI_PRISM,
+    ExposureTypes.WFI_FLAT,
+    ExposureTypes.WFI_IM_DARK,
+    ExposureTypes.WFI_SP_DARK,
+]
+
 # Define valid exposure type strings for within Spire itself
 WIM_EXPOSURE = "WIM"
 WSM_EXPOSURE = "WSM"

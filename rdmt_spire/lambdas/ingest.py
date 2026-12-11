@@ -18,6 +18,7 @@ from ..constants.lambdas import (
     ESSENTIAL_MONITOR_FROM_EXPOSURE_TYPE,
     GUIDE_WINDOW_MONITOR_QUEUE,
     L2_SCIENCE_EXPOSURE_CONFIG,
+    VALID_EXPOSURE_TYPES,
     VALID_FILE_SUFFIXES,
     VALID_L2_SCIENCE_EXPOSURE_TYPES,
     FunctionTypes,
@@ -102,6 +103,14 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
         logger.info(f'File suffix is not yet valid: {message_dict.get("filename")}.')
         return {'statusCode': StatusCodes.INVALID_FILE_SUFFIX,
                 'body': [{'error_message': f'Invalid file suffix for file: {message_dict.get("filename")}.'}]}
+
+    # Ensure the received file has a valid exposure type
+    if 'exposureType' not in message_dict:
+        raise ValueError("Ingest: 'exposureType' key is missing from message_dict.")
+    elif message_dict.get('exposureType').upper() not in VALID_EXPOSURE_TYPES:
+        logger.info(f'Exposure type is not valid: {message_dict.get("exposureType")}.')
+        return {'statusCode': StatusCodes.INVALID_EXPOSURE_TYPE,
+                'body': [{'error_message': f'Invalid exposure type for file: {message_dict.get("filename")}.'}]}
 
     # Unpack the message attributes into a table class
     meta_table = create_table_class_from_message(message_dict)

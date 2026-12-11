@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from ..constants.dmd import FileTypes
+from ..constants.dmd import ExposureTypes, FileTypes
 from ..constants.lambdas import (
     ASTROMETRY_MONITOR_QUEUE,
     AWS_DBS,
@@ -25,18 +25,18 @@ from ..lambdas import ingest, metadata_check, monitor, report
 
 
 @pytest.mark.parametrize(
-    "file_type,queue",
+    "file_type,queue,exposureType",
     [
-        (FileTypes.L2_SCIENCE, ESSENTIAL_L2_MONITOR_QUEUE),
-        (FileTypes.L1_GUIDE_WINDOW, GUIDE_WINDOW_MONITOR_QUEUE),
-        (FileTypes.L4_SOURCE_CATALOG_L2, None),
+        (FileTypes.L2_SCIENCE, ESSENTIAL_L2_MONITOR_QUEUE, ExposureTypes.WFI_IMAGE),
+        (FileTypes.L1_GUIDE_WINDOW, GUIDE_WINDOW_MONITOR_QUEUE, ExposureTypes.WFI_SPECTRAL),
+        (FileTypes.L4_SOURCE_CATALOG_L2, None, ExposureTypes.WFI_IMAGE),
     ],
 )
-def test_ingest_selects_only_relevant_parameters(monkeypatch, file_type, queue):
+def test_ingest_selects_only_relevant_parameters(monkeypatch, file_type, queue, exposureType): # noqa: N803
     fetch = Mock(side_effect=RuntimeError("stop after parameter selection"))
     monkeypatch.setattr(ingest, "fetch_parameters_from_path", fetch)
     monkeypatch.setattr(ingest, "create_table_class_from_message", Mock(return_value=SimpleNamespace()))
-    message = {MessageKeys.FILE_TYPE: file_type, MessageKeys.FILENAME: "test_cal.asdf"}
+    message = {MessageKeys.FILE_TYPE: file_type, MessageKeys.FILENAME: "test_cal.asdf", MessageKeys.EXPOSURE_TYPE: exposureType}
 
     with pytest.raises(RuntimeError, match="stop after parameter selection"):
         ingest.ingest_single(message, None, "account")
