@@ -86,6 +86,7 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
 
     """
 
+    # TODO: this logging setup did not work smoothly on Lambda with many concurrent invocations. Revisit to figure out a reliable way to include the filename in log messages.
     #filename = message_dict.get('filename', '-')
     #safe_filename = filename.replace("%", "%%")
 
@@ -97,20 +98,22 @@ def ingest_single(message_dict, notification_datetime, aws_account_id):
    #     handler.setFormatter(formatter)
 
     # Ensure the received file has a valid suffix (currently expected for _wcs.asdf files)
-    if 'filename' not in message_dict:
+    if MessageKeys.FILENAME not in message_dict:
         raise ValueError("Ingest: 'filename' key is missing from message_dict.")
-    elif not any(message_dict.get('filename').lower().endswith(suffix) for suffix in VALID_FILE_SUFFIXES):
-        logger.info(f'File suffix is not yet valid: {message_dict.get("filename")}.')
+    elif not any(message_dict.get(MessageKeys.FILENAME).lower().endswith(suffix) for suffix in VALID_FILE_SUFFIXES):
+        logger.info(f'File suffix is not yet valid: {message_dict.get(MessageKeys.FILENAME)}.')
         return {'statusCode': StatusCodes.INVALID_FILE_SUFFIX,
-                'body': [{'error_message': f'Invalid file suffix for file: {message_dict.get("filename")}.'}]}
+                'body': [{'error_message': f'Invalid file suffix for file: {message_dict.get(MessageKeys.FILENAME)}.'}]}
 
-    # Ensure the received file has a valid exposure type
-    if 'exposureType' not in message_dict:
-        raise ValueError("Ingest: 'exposureType' key is missing from message_dict.")
-    elif message_dict.get('exposureType').upper() not in VALID_EXPOSURE_TYPES:
-        logger.info(f'Exposure type is not valid: {message_dict.get("exposureType")}.')
-        return {'statusCode': StatusCodes.INVALID_EXPOSURE_TYPE,
-                'body': [{'error_message': f'Invalid exposure type for file: {message_dict.get("filename")}.'}]}
+    # Ensure the received file has a valid exposure type for L2 science files
+    if message_dict.get(MessageKeys.FILE_TYPE) == FileTypes.L2_SCIENCE:
+        exposure_type = message_dict.get(MessageKeys.EXPOSURE_TYPE)
+        if exposure_type is None:
+            raise ValueError(f"Ingest: Exposure type is missing for L2 science file: {message_dict.get(MessageKeys.FILENAME)}.")
+        elif exposure_type.upper() not in VALID_EXPOSURE_TYPES:
+            logger.info(f'{message_dict.get(MessageKeys.FILENAME)}: Exposure type is missing or not valid: {exposure_type}.')
+            return {'statusCode': StatusCodes.INVALID_EXPOSURE_TYPE,
+                    'body': [{'error_message': f'Invalid exposure type for file: {message_dict.get(MessageKeys.FILENAME)}.'}]}
 
     # Unpack the message attributes into a table class
     meta_table = create_table_class_from_message(message_dict)
