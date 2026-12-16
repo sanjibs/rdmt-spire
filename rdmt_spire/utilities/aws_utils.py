@@ -73,7 +73,9 @@ class Boto3ClientWrapper:
                 self.reset_client()
             elif e.response["Error"]["Code"] == "ThrottlingException":
                 logger.warning(f"Throttling error encountered, sleeping and then retrying {self.client_name} request.")
-                time.sleep(1)
+                rng = np.random.default_rng()
+                sleep_time = np.round(rng.uniform(1.0, 5.0), 3) # round to nearest millisecond
+                time.sleep(sleep_time)                
             else:
                 self._log_failure(started, e)
                 raise
