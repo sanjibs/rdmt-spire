@@ -107,9 +107,28 @@ class Boto3ClientWrapper:
 class SSMClient(Boto3ClientWrapper):
     def __init__(self):
         super().__init__('ssm', client_name_print='SSM')
+        self._parameter_cache = {}
+
+    def clear_cache(self):
+        """Drop cached parameters so the next call reaches the AWS client."""
+        self._parameter_cache.clear()
 
     def get_parameters(self, **kwargs):
         return self._call("get_parameters", **kwargs)
+
+    def get_parameters_dict(self, names: List[str]) -> Dict[str, str]:
+        """Return found parameter values keyed by requested name, using the instance cache.
+
+        Pass plain parameter names. Uncached names are requested in batches of
+        at most ten without decryption. Missing parameters and failures are not
+        cached, so later calls can retry them.
+        """
+        missing = [name for name in names if name not in self._parameter_cache]
+        for start in range(0, len(missing), 10):
+            response = self.get_parameters(Names=missing[start:start + 10], WithDecryption=False)
+            for parameter in response["Parameters"]:
+                self._parameter_cache[parameter["Name"]] = parameter["Value"]
+        return {name: self._parameter_cache[name] for name in names if name in self._parameter_cache}
 
 
 def get_monitor_config():
@@ -157,7 +176,10 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str]) -> Dic
 
     Retrieves only the specified parameters using GetParameters in batches of
     at most ten names using the module-level SSM client and returns them as a
-    dictionary. Results are not cached.
+    dictionary. The module-level ``SSM_CLIENT`` caches individual parameters
+    for the lifetime of the process, so warm Lambda invocations only request
+    parameters that have not already been cached. Parameters are requested
+    without decryption.
 
     Parameters
     ----------
@@ -179,16 +201,9 @@ def fetch_parameters_from_path(path: str, expected_parameters: List[str]) -> Dic
     parameter_names = {
         f"{path.rstrip('/')}/{name}": name for name in expected_parameters
     }
-    names = list(parameter_names)
-    # get_parameters can only return 10 names at a time
-    for start in range(0, len(names), 10):
-        response = SSM_CLIENT.get_parameters(
-            Names=names[start:start + 10],
-            WithDecryption=True,
-        )
-
-        for parameter in response['Parameters']:
-            params_dict[parameter_names[parameter['Name']]] = parameter['Value']
+    parameters = SSM_CLIENT.get_parameters_dict(list(parameter_names))
+    for name, value in parameters.items():
+        params_dict[parameter_names[name]] = value
 
     missing_params = set(expected_parameters) - set(params_dict.keys())
     if missing_params:
