@@ -19,8 +19,12 @@ from ..constants.lambdas import AWS_PARAMETER_PATH
 
 
 class Boto3ClientWrapper:
-    def __init__(self,client_name):
+    def __init__(self,client_name, client_name_print=None):
         self.client_name = client_name
+        if client_name_print is None:
+            self.client_name_print = client_name
+        else:
+            self.client_name_print = client_name_print
         self.expected_request_time = 1
         self.expected_initialization_time = 1
         # TODO: Configure the timeouts and retries based on real world experience
@@ -51,44 +55,61 @@ class Boto3ClientWrapper:
         client_initialization_time = time.monotonic() - self.start_time
         if client_initialization_time > self.expected_initialization_time:
             logger.warning(
-                f"{self.client_name} client initialization took longer than expected: {client_initialization_time:.3f} seconds > {self.expected_initialization_time:.3f} seconds"
+                f"{self.client_name_print} client initialization took longer than expected: {client_initialization_time:.3f} seconds > {self.expected_initialization_time:.3f} seconds"
             )
+
+    def _call(self, method_name, **kwargs):
+        """Call ``self.client.<method_name>(**kwargs)`` with one retry on transient failures.
+
+        A closed connection resets the client before retrying; a throttling error sleeps
+        briefly before retrying. Any other error, or a failed retry, is logged and re-raised.
+        """
+        started = time.monotonic()
+        try:
+            response = getattr(self.client, method_name)(**kwargs)
+        except (ConnectionClosedError, ClientError) as e:
+            if isinstance(e, ConnectionClosedError):
+                logger.warning(f"Connection closed error encountered, resetting {self.client_name} client and retrying.")
+                self.reset_client()
+            elif e.response["Error"]["Code"] == "ThrottlingException":
+                logger.warning(f"Throttling error encountered, sleeping and then retrying {self.client_name} request.")
+                time.sleep(1)
+            else:
+                self._log_failure(started, e)
+                raise
+            try:
+                response = getattr(self.client, method_name)(**kwargs)
+            except Exception as retry_error:
+                self._log_failure(started, retry_error, retried=True)
+                raise
+        except Exception as e:
+            self._log_failure(started, e)
+            raise
+
+        request_time = time.monotonic() - started
+        if request_time > self.expected_request_time:
+            retries = (response.get("ResponseMetadata") or {}).get("RetryAttempts", "unknown")
+            logger.warning(
+                f"{self.client_name} request took longer than expected: {request_time:.3f} seconds > {self.expected_request_time:.3f} seconds; retries={retries}"
+            )
+        return response
+
+    def _log_failure(self, started, error, retried=False):
+        logger.error(
+            "%s request failed%s after %.3f seconds (%s)",
+            self.client_name_print,
+            " after retry" if retried else "",
+            time.monotonic() - started,
+            type(error).__name__,
+        )
 
 
 class SSMClient(Boto3ClientWrapper):
     def __init__(self):
-        super().__init__('ssm')
+        super().__init__('ssm', client_name_print='SSM')
 
-    def get_parameters(self,**kwargs):
-        started = time.monotonic()
-        try:
-            response=self.client.get_parameters(**kwargs)
-        except ConnectionClosedError:
-            logger.warning('Connection closed error encountered, resetting SSM client and retrying.')
-            self.reset_client()
-            try:
-                response=self.client.get_parameters(**kwargs)
-            except Exception as e:
-                logger.error(
-                    "SSM request failed after reset after %.3f seconds (%s)",
-                    time.monotonic() - started,
-                    type(e).__name__,
-                )
-                raise # raise the original exception
-        except Exception as e:
-            logger.error(
-                "SSM request failed after %.3f seconds (%s)",
-                time.monotonic() - started,
-                type(e).__name__,
-            )
-            raise # raise the original exception
-
-        response_metadata = response.get("ResponseMetadata") or {}
-        request_time = time.monotonic() - started
-        if request_time > self.expected_request_time:
-            logger.warning(f"SSM request took longer than expected: {request_time:.3f} seconds > {self.expected_request_time:.3f} seconds; retries={response_metadata.get('RetryAttempts', 'unknown')}")
-            
-        return response
+    def get_parameters(self, **kwargs):
+        return self._call("get_parameters", **kwargs)
 
 
 def get_monitor_config():
