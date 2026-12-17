@@ -16,9 +16,8 @@ logger.setLevel(logging.INFO)
 class MonitorManager:
     """
     MonitorManager is the main class that orchestrates the monitors and manages their
-    input and output. It does not raise exception, in order to avoid abrupt termination
-    instead it relies on error status codes for capturing errors. The monitors themselves
-    can raise exceptions.
+    input and output. It raises and exception, when the monitor name is not recognized. 
+    The monitors themselves can raise exceptions.
 
     """
 
@@ -93,6 +92,11 @@ class MonitorManager:
             monitor_source_catalog = import_module("rdmt_spire.monitors.source_catalog")
             self.monitor_objects.append(
                 monitor_source_catalog.SourceCatalogMonitor(self.asdf_file, source_catalog_config))
+
+        elif monitor_name == MonitorGroupName.ESSENTIAL_FLAT:
+            err_message = "MonitorManager: Essential flat monitor not yet implemented."
+            logger.warning(err_message)
+            raise NotImplementedError(err_message)
 
         elif monitor_name == 'noise_1f':
             monitor_noise_1f = import_module("rdmt_spire.monitors.noise_1f")

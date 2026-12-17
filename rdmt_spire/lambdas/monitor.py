@@ -6,6 +6,7 @@ from pathlib import Path
 import asdf
 from sqlalchemy.orm import Session
 
+from ..constants.codes import StatusCodes
 from ..constants.database import MonitorStatus
 from ..constants.dmd import FileTypes
 from ..constants.lambdas import (
@@ -68,9 +69,15 @@ def monitor_function(message_dict):
         monitor_config = generate_monitor_config(message_dict, params)
 
         logger.info(f'Running {message_dict[MessageKeys.MONITOR_NAME]} monitor(s).')
-        monitor_manager = MonitorManager(af, message_dict[MessageKeys.MONITOR_NAME], monitor_config=monitor_config)
-        monitor_manager.process()
-        logger.info('Finished monitor execution.')
+        try:
+            monitor_manager = MonitorManager(af, message_dict[MessageKeys.MONITOR_NAME], monitor_config=monitor_config)
+            monitor_manager.process()
+            logger.info('Finished monitor execution.')
+        except NotImplementedError:
+            err_message = f"{message_dict[MessageKeys.FILENAME]}: {message_dict[MessageKeys.MONITOR_NAME]} monitor not yet implemented. Stopping monitor, but leaving status unchanged."
+            logger.warning(err_message)
+            return {'statusCode': StatusCodes.NOT_YET_IMPLEMENTED,
+                    'body': [{'error_message': err_message}]}
 
         # clean up memory
         metadata_dict = copy.deepcopy(af['roman']['meta'])
