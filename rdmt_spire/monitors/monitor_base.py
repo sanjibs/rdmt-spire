@@ -24,7 +24,7 @@ class DataCard:
     filename: str
     monitor_name: str
     data_name: str
-    data_value: int| float| str| Sequence[int]| Sequence[float]| Sequence[str]
+    data_value: int| float| str| Sequence[int]| Sequence[float]| Sequence[str]| None
     data_unit: str
     evaluation_value: bool| None
 
